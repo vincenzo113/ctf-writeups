@@ -1,8 +1,3 @@
-#+TITLE: Welcome 
-#+SUBTITLE: Active Directory
-
-
-
 * TL;DR
 A single phished account led to full domain compromise of =WELCOME.local=.
 A password-protected onboarding PDF leaked the new-hire default password;
