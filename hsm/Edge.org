@@ -1,0 +1,153 @@
+#+TITLE: Edge
+#+AUTHOR:
+#+DATE: 2026-12-16
+#+OPTIONS: toc:2 num:t ^:nil
+#+STARTUP: showall
+
+* TL;DR
+A medium Windows box from Hack Smarter Labs, assumed breach: I'm handed
+=jmorris= and have to reach admin. The name is the hint — Microsoft Edge
+loads *every* saved password into cleartext in memory at startup, so I harvest
+them straight out of the =msedge.exe= process (EdgeSnapper), no disk/DPAPI
+needed. That yields =svc_vdi=, which has RDP but not WinRM; RDP drops me into
+a kiosk I escape via a =file://= browser trick into =cmd.exe=. A =putty.conf=
+left in Documents leaks the management account, and that one is admin.
+
+* The chain
+#+begin_example
+jmorris  (assumed-breach, unprivileged)
+   │  Edge keeps all saved passwords in memory → EdgeSnapper
+   ▼
+svc_vdi  (has RDP, NOT WinRM → RDP into a kiosk)
+   │  kiosk escape: browser file:// → cmd.exe
+   ▼
+svc_vdi shell
+   │  putty.conf in Documents leaks creds
+   ▼
+svc_vdi_mgmt  (local admin → WinRM) → root.txt
+#+end_example
+
+* Scope
+- Windows host =VantaraOps=, address =$ip= throughout.
+- Starting creds: =jmorris:<snip>=.
+
+* Recon
+#+begin_src sh
+rustscan -b 500 -a $ip --top -- -sC -sV -Pn
+#+end_src
+
+- 445/SMB :: signing enabled but not required.
+- 3389/RDP
+- 5985/WinRM
+- 135, 49670/MSRPC
+
+* Access as svc_vdi
+** First login
+=jmorris= authenticates over WinRM but has no interesting rights:
+
+#+begin_src sh
+evil-winrm -i $ip -u jmorris -p '<snip>'
+#+end_src
+
+** The Edge behaviour
+On launch, Microsoft Edge loads *all* saved passwords into memory in cleartext
+and keeps them there for the whole session — even for sites the user never
+visits. Saved passwords are DPAPI-encrypted on disk and normally need the
+user's context to decrypt; here you don't touch disk at all, you just read the
+=msedge.exe= process memory where the credentials already sit in the clear. It
+is credential harvesting from a process. Confirm Edge is running:
+
+#+begin_src powershell
+Get-Process
+#+end_src
+
+** EdgeSnapper
+Extract the in-memory credentials with EdgeSnapper (Dkob). Cross-compile with
+MinGW:
+
+#+begin_src sh
+x86_64-w64-mingw32-g++ edgeSnapper.cpp -o edgeSnapper.exe \
+  -static -static-libgcc -static-libstdc++ -ldbghelp -lpsapi
+#+end_src
+
+In my run this failed because the cross-compiler lacked =processsnapshot.h=;
+the fix is to drop that header beside the source and recompile with =-I.=:
+
+#+begin_src sh
+x86_64-w64-mingw32-g++ edgeSnapper.cpp -I. -o edgeSnapper.exe \
+  -static -static-libgcc -static-libstdc++ -ldbghelp -lpsapi
+#+end_src
+
+Upload and run it; several credentials come back:
+
+#+begin_src powershell
+upload edgeSnapper.exe
+./edgeSnapper.exe
+#+end_src
+
+** Validate, and the RDP/WinRM split
+#+begin_src sh
+nxc smb $ip -u svc_vdi -p '<snip>'
+#+end_src
+
+evil-winrm *fails* for =svc_vdi= but RDP *works*. These are two independent
+access channels, governed by two different local groups: WinRM (5985) needs
+=Remote Management Users= (or admin); RDP (3389) needs =Remote Desktop Users=
+(or admin). There's no link between them — a WinRM failure says nothing about
+RDP, so always try both. RDP drops me into a custom login that looks like a
+kiosk.
+
+* Access as svc_vdi_mgmt
+** Kiosk escape
+Re-entering =svc_vdi='s creds opens a "control center". The /Support/ tab has
+a link that, per its description, is opened by a browser. Once the browser
+window is open, the address bar accepts the =file://= scheme:
+
+#+begin_example
+file:///C:\windows\system32\cmd.exe
+C:\windows\system32\cmd.exe
+#+end_example
+
+The executable downloads and launches, giving a terminal as =svc_vdi=. A kiosk
+is meant to confine the user to one app; if that app can open a browser and
+the browser allows =file://=, you walk out of the cage into the filesystem and
+run =cmd.exe=.
+
+** putty.conf
+=svc_vdi='s Documents folder holds a =putty.conf=:
+
+#+begin_src powershell
+type putty.conf
+#+end_src
+
+It contains =svc_vdi_mgmt='s credentials. Config files, scripts, =.ini=/=.conf=
+and shell history are classic post-exploitation loot — grep them after every
+foothold; hardcoded creds are among the most common findings.
+
+** Management → admin
+NetExec confirms =svc_vdi_mgmt= is admin (=Pwn3d!=), so WinRM is now available:
+
+#+begin_src sh
+nxc smb $ip -u svc_vdi_mgmt -p '<snip>'
+evil-winrm -i $ip -u svc_vdi_mgmt -p '<snip>'
+# type C:\Users\Administrator\Desktop\root.txt
+#+end_src
+
+* Lessons
+- RDP and WinRM are distinct permissions — always try both channels.
+- Browsers are a credential reservoir; on a compromised host check both disk
+  (DPAPI) and process memory.
+- Always inspect config files (=putty.conf=, =.ini=, scripts) — hardcoded
+  creds are a frequent finding.
+- A kiosk that can open a browser is almost always escapable.
+
+* Remediation
+- Don't rely on saved browser passwords on shared/VDI hosts; purge them and
+  lock down who can read process memory.
+- Lock the kiosk down: disable the address bar / =file://= scheme, and block
+  =cmd.exe= / =powershell.exe= with AppLocker or WDAC.
+- Never store credentials in cleartext config files.
+
+* References
+- EdgeSnapper (Dkob)
+- Writeup inspiration: 0xb0b — Hack Smarter Labs / Edge (CC BY 4.0)

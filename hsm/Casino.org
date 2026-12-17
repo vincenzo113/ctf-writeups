@@ -1,0 +1,133 @@
+#+TITLE: Casino
+#+AUTHOR:
+#+DATE: 2026-12-11
+#+OPTIONS: toc:2 num:t ^:nil
+#+STARTUP: showall
+
+* TL;DR
+A medium Linux box: the Wi-Fi captive portal of the "Hack Smarter World"
+resort, given nothing but the portal IP. No memory-corruption bug and no CVE
+anywhere — the whole chain is leaked secrets. A source map exposes the rooms
+API (IDOR), the login lands me on a profile page vulnerable to Jinja2 SSTI,
+and from a =www-data= shell every privesc hop is another secret left lying
+around: a readable SSH key, credentials in =.bash_history=, and finally the
+root password written to an =adm=-readable log at DEBUG level. Missing
+operational hygiene, top to bottom.
+
+* The chain
+#+begin_example
+(portal IP only)
+   │  source map leaks the rooms API → IDOR gives room+surname pairs
+   ▼
+dashboard login  (valid room/surname)
+   │  /profile reflects surname → Jinja2 SSTI → RCE
+   ▼
+www-data
+   │  read george's readable SSH private key
+   ▼
+george  (user.txt)
+   │  DB creds in ~/.bash_history, reused
+   ▼
+david  (group adm)
+   │  provisioning.log (adm-readable) leaks the root password at DEBUG
+   ▼
+root → root.txt
+#+end_example
+
+* Scope
+- Single host, portal IP only; address is =$ip= throughout.
+
+* Recon
+#+begin_src sh
+rustscan -b 500 -a $ip --top -- -sC -sV -Pn
+#+end_src
+
+| Port | Service                     | Note                      |
+|------+-----------------------------+---------------------------|
+|   22 | OpenSSH 9.6p1 (Ubuntu)      | main SSH                  |
+|   80 | Werkzeug/3.1.8, Python 3.10 | Flask, redirects to /login|
+| 2222 | OpenSSH 8.4p1 (Debian)      | secondary instance        |
+
+The portal asks for a room number (>100) and a surname.
+
+#+begin_src sh
+feroxbuster -w directory-list-lowercase-2.3-medium.txt -u http://$ip/
+#+end_src
+
+A comment in the minified JS points at a *source map*
+(=sourceMappingURL=app.min.js.map=), which reveals the rooms API endpoint.
+
+* Dashboard access
+** Option A — IDOR
+The rooms API returns occupied rooms and their guests with no authorization
+check, handing over valid room+surname pairs directly:
+
+#+begin_src sh
+curl "http://$ip/api/v1/rooms/status?status=occupied"
+#+end_src
+
+** Option B — brute force
+#+begin_src sh
+crunch 3 3 0123456789 -o rooms.txt
+ffuf -w rooms.txt:ROOM -w familynames-usa-top1000.txt:NAME \
+  -u http://$ip/login -X POST \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  -d 'room_number=ROOM&last_name=NAME' -mode clusterbomb -fw 1418
+#+end_src
+
+* www-data — Jinja2 SSTI
+The =/profile= page reflects the editable surname field:
+- ={{7*7}}= → =49=: the input is evaluated server-side (SSTI).
+- ={{7*'7'}}= → =7777777=: the engine is Jinja2.
+
+From there, RCE through the template engine reads george's SSH private key,
+then a proper interactive shell:
+
+#+begin_src sh
+# conceptually: Jinja2 RCE → read /home/george/.ssh/id_rsa
+chmod 600 id_rsa
+ssh -i id_rsa george@$ip        # possibly -p 2222
+#+end_src
+
+* Privesc
+** www-data → george
+A readable SSH private key is a direct impersonation — no cracking needed.
+=user.txt= is in =/home/george/=.
+
+** george → david
+=~/.bash_history= holds DB credentials in cleartext; the same password is
+reused for the =david= account.
+
+#+begin_src sh
+cat /home/george/.bash_history   # DB creds → reused by david
+#+end_src
+
+** david → root
+=david= is in the =adm= group, which can read restricted logs.
+=provisioning.log= (=-rw-r-----=, group =adm=) contains the root password,
+logged at DEBUG by a provisioning script:
+
+#+begin_src sh
+id
+cat /var/log/provisioning.log   # [DEBUG] Saved system root sync credential: <snip>
+su root
+cat /root/root.txt
+#+end_src
+
+* Findings and remediation
+| # | Finding                                | Remediation                               |
+|---+----------------------------------------+-------------------------------------------|
+| 1 | IDOR on the rooms API                  | Per-object authorization checks           |
+| 2 | Source map exposed in production       | Don't ship =.map= files to prod           |
+| 3 | SSTI (Jinja2) on /profile              | Render with a context, not a string
+      template; use a SandboxedEnvironment                                                |
+| 4 | World-/group-readable SSH key          | 0600, correct owner                       |
+| 5 | Credentials in =.bash_history=         | No secrets on the CLI; use a vault        |
+| 6 | Password reuse (DB ↔ system, david)    | Unique password per service               |
+| 7 | Secrets in adm-readable logs           | Never log secrets; least privilege on
+      group membership                                                                     |
+
+* Theme
+No memory-corruption bug and no CVE: the whole chain is *secret leakage* —
+over-permissive keys, shell history, and a log readable by the =adm= group.
+The missing control throughout is basic operational hygiene.

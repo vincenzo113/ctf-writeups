@@ -1,14 +1,22 @@
 # Writeups
 
 I break things and write down why it worked.
- 
+
 
 
 ## HSM
 
 - [Welcome](hsm/welcome.org)
+- [MartiniAD](hsm/MartiniAD.org)
+- [Arasaka](hsm/Arasaka.org)
 - [MegaCorp](hsm/MegaCorp.org)
+- [Casino](hsm/Casino.org)
+- [Millennium](hsm/Millennium.org)
+- [PivotSmarter](hsm/PivotSmarter.org)
+- [Embedded](hsm/embedded.org)
+- [Edge](hsm/Edge.org)
 - [ShadowGate II](hsm/shadowgateII.org)
+
 ## THM
 
 Soon
