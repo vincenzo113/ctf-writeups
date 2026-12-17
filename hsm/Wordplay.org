@@ -1,0 +1,163 @@
+#+TITLE: Wordplay - Writeup
+#+AUTHOR:
+#+DATE: 2026-12-16
+#+OPTIONS: toc:2 num:t
+
+* Overview
+  WordPress target on Ubuntu. Full chain: LFI in a vulnerable plugin ->
+  reverse shell as =www-data= -> reading =martin='s SSH key via a capability
+  on gawk -> privesc to root through =ansible-playbook= runnable via sudo.
+
+* Enumeration
+** Nmap
+   Relevant open ports on the target:
+   - 22/tcp  : OpenSSH (Ubuntu)
+   - 80/tcp  : Apache, WordPress 6.9.4 (title "The Wired")
+   - 111/tcp : rpcbind
+   - 2049/tcp: NFS
+
+** Port 2049 - NFS
+   Enumerate the exported shares:
+   #+begin_src shell
+   showmount -e $ip
+   #+end_src
+   Result: =/var/nfs/documents *= exported publicly.
+   Mounted locally, it holds a couple of documents but nothing directly
+   useful. The share stays handy, though, as a drop point for files readable
+   by the web server (see LFI exploitation).
+
+* Port 80 - HTTP (WordPress)
+** Plugin fingerprinting
+   Enumerate plugins with wpscan:
+   #+begin_src shell
+   wpscan --url http://target --enumerate vp --plugins-detection aggressive --api-token <TOKEN>
+   #+end_src
+   The =post-slides= plugin version 1.0.1 shows up, affected by an
+   authenticated Local File Inclusion (CVE-2025-15491).
+   PoC reference:
+   https://wpscan.com/vulnerability/eb0424cc-e60c-44a5-aa24-cd1fe042b27a/
+
+** User enumeration and access
+   WordPress user enumeration -> found =john= and =admin=.
+   Browsing to =wp-admin= redirects to =lklinux1.local=: added the domain to
+   =/etc/hosts= to reach the login page.
+   Login succeeds with =john= using the username as the password.
+
+** LFI exploitation -> reverse shell
+   The vulnerability requires a user with the contributor role or higher.
+   The plugin shortcode does not validate the =skin= attribute before building
+   the path passed to the include, so it allows path traversal.
+
+   Verify the LFI by reading =wp-config.php= through a shortcode in a post:
+   #+begin_example
+   [post-slides skin="../../../../wp-config"]
+   #+end_example
+   Previewing the post, the content of the included file appears on the page,
+   revealing the WordPress database credentials.
+
+   To get code execution: drop a =bash.sh= script (reverse shell) into the
+   mounted NFS directory, plus a =shell.php= file that launches it via
+   =system()=. The plugin shortcode is then used to include/execute
+   =shell.php=, which starts the bash payload.
+
+   Listener on the attacker side:
+   #+begin_src shell
+   nc -lnvp 443
+   #+end_src
+   Got a reverse shell as =www-data=.
+
+* Privilege Escalation: www-data -> martin
+** Capability enumeration
+   Search for capabilities on binaries:
+   #+begin_src shell
+   getcap -r / 2>/dev/null
+   #+end_src
+   Finding:
+   #+begin_example
+   /usr/bin/gawk cap_dac_read_search=ep
+   #+end_example
+   The =cap_dac_read_search= capability bypasses file read-permission checks:
+   gawk can therefore read any file on the system, including those not
+   accessible to www-data.
+
+** Stealing martin's SSH key
+   Read martin's private key abusing gawk:
+   #+begin_src shell
+   /usr/bin/gawk '//' /home/martin/.ssh/id_rsa
+   #+end_src
+   The awk script ='//'= matches every line, printing the whole file.
+   Obtained the private key =id_rsa=.
+
+* Port 22 - SSH (access as martin)
+   Saved the key and fixed the permissions (SSH refuses keys that are too
+   open), then logged in:
+   #+begin_src shell
+   chmod 600 id_rsa
+   ssh -i id_rsa martin@<target>
+   #+end_src
+   Stable session as =martin=.
+
+* Privilege Escalation: martin -> root
+** sudo enumeration
+   #+begin_src shell
+   sudo -l
+   #+end_src
+   Result:
+   #+begin_example
+   User martin may run the following commands on lk-linux1:
+       (root) NOPASSWD: /usr/bin/ansible-playbook
+   #+end_example
+   =ansible-playbook= is an interpreter: it runs the contents of a playbook we
+   control. Run as root via sudo, it becomes arbitrary command execution as
+   root.
+
+** Attempts and pitfalls hit
+   - First playbook with =shell: /bin/sh </dev/tty >/dev/tty 2>/dev/tty=
+     (the GTFOBins version): fails in this context with
+     ="cannot open /dev/tty: No such device or address"=, because the session
+     has no usable =/dev/tty=. The redirect to tty must be removed.
+   - Second attempt: copy bash with the SUID bit. The file was owned by
+     =martin= (the copy ran as martin, not via the playbook) -> useless. Even
+     fixing the owner to root through the playbook, recent bash still drops
+     SUID privileges even with =-p=, so =id= kept showing euid=martin. Dead end.
+
+** Solution: grant sudo privileges via the playbook
+   Playbook written with a quoted heredoc so the shell does not interpret the
+   parentheses of =(ALL)=:
+   #+begin_src shell
+   cat > sudoers.yml <<'EOF'
+   - hosts: localhost
+     tasks:
+       - shell: echo 'martin ALL=(ALL) NOPASSWD:ALL' >> /etc/sudoers
+   EOF
+   #+end_src
+   Run the playbook as root:
+   #+begin_src shell
+   sudo ansible-playbook sudoers.yml
+   #+end_src
+   With =failed=0= in the PLAY RECAP, martin now has full passwordless sudo.
+   Final escalation:
+   #+begin_src shell
+   sudo su -
+   id
+   #+end_src
+   Got =uid=0(root)=.
+
+* Notes / Lessons learned
+  - =showmount -e= as the first check on an exposed NFS; a writable share, or
+    even just one useful as a drop point, is often a link in the chain.
+  - Path traversal in unvalidated shortcode attributes -> LFI -> reading
+    =wp-config.php= for the DB credentials.
+  - =getcap -r /= among the first post-shell checks: =cap_dac_read_search= on a
+    binary like gawk allows arbitrary file reads.
+  - =whoami= looks at the real uid, =id= also shows the euid: after a SUID
+    attempt always verify with =id=.
+  - Mind the parentheses of =(ALL)= when writing playbooks from the shell: a
+    quoted heredoc (=<<'EOF'=) solves the parsing problem.
+  - Any binary runnable via sudo that interprets input (ansible, find, vim,
+    awk, ...) is a potential vector: check it on GTFOBins.
+
+* References
+  - CVE-2025-15491: https://nvd.nist.gov/vuln/detail/cve-2025-15491
+  - PoC post-slides 1.0.1: https://wpscan.com/vulnerability/eb0424cc-e60c-44a5-aa24-cd1fe042b27a/
+  - WordPress user enumeration: https://hackertarget.com/attacking-wordpress/
