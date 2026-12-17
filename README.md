@@ -16,6 +16,9 @@ I break things and write down why it worked.
 - [Embedded](hsm/embedded.org)
 - [Edge](hsm/Edge.org)
 - [ShadowGate II](hsm/shadowgateII.org)
+- [Evasive](hsm/Evasive.org)
+- [Staged](hsm/Staged.org)
+- [Wordplay](hsm/Wordplay.org)
 
 ## THM
 
