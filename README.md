@@ -19,6 +19,7 @@ I break things and write down why it worked.
 - [Evasive](hsm/Evasive.org)
 - [Staged](hsm/Staged.org)
 - [Wordplay](hsm/Wordplay.org)
+- [Messenger](hsm/Messenger.org)
 
 ## THM
 
@@ -27,3 +28,7 @@ Soon
 ## HTB
 
 Soon
+
+## Playbooks
+
+- [Playbook](playbook/playbook.org) — command & context cheat sheet distilled from these writeups
