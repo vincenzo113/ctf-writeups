@@ -21,6 +21,10 @@ I break things and write down why it worked.
 - [Wordplay](hsm/Wordplay.org)
 - [Messenger](hsm/Messenger.org)
 
+## OffSec PG Play
+
+- [Potato](pgplay/Potato.org)
+
 ## THM
 
 Soon
