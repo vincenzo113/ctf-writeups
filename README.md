@@ -20,6 +20,7 @@ I break things and write down why it worked.
 - [Staged](hsm/Staged.org)
 - [Wordplay](hsm/Wordplay.org)
 - [Messenger](hsm/Messenger.org)
+- [Triathlon](hsm/Triathlon.org)
 
 ## OffSec PG Play
 
