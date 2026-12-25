@@ -21,6 +21,7 @@ I break things and write down why it worked.
 - [Wordplay](hsm/Wordplay.org)
 - [Messenger](hsm/Messenger.org)
 - [Triathlon](hsm/Triathlon.org)
+- [Sideload](hsm/Sideload.org)
 
 ## OffSec PG Play
 
