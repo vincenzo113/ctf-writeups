@@ -295,26 +295,3 @@ is readable.
   =DefaultPassword= in cleartext in =HKLM=; that password + RDP rights + a UAC
   consent led straight to Administrator.
 
-* Tooling on Apple Silicon macOS
-NetExec:
-#+begin_src sh
-brew install rust pipx
-pipx ensurepath
-pipx install git+https://github.com/Pennyw0rth/NetExec
-#+end_src
-enum4linux-ng:
-#+begin_src sh
-brew install samba
-pipx install git+https://github.com/cddmp/enum4linux-ng.git
-#+end_src
-MinGW (cross-compile the Windows DLL):
-#+begin_src sh
-brew install mingw-w64
-#+end_src
-Verify:
-#+begin_src sh
-nxc --version
-enum4linux-ng --help
-x86_64-w64-mingw32-gcc --version
-#+end_src
-RDP client: Windows App (Microsoft Remote Desktop) from the App Store.
